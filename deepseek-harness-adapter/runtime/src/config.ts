@@ -99,6 +99,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     if (!acpEnv.DEEPSEEK_API_KEY && model?.api_key) acpEnv.DEEPSEEK_API_KEY = model.api_key
     if (!acpEnv.DEEPSEEK_BASE_URL && model?.base_url) acpEnv.DEEPSEEK_BASE_URL = model.base_url
     Object.assign(acpEnv, parseAcpChildEnv(env.DSH_ACP_CHILD_ENV))
+    // ACP starts in a temporary directory. Resolve the effective path here and keep '' disabled.
+    if (acpEnv.DSH_PRIMARY_RUNTIME) {
+        acpEnv.DSH_PRIMARY_RUNTIME = path.resolve(acpEnv.DSH_PRIMARY_RUNTIME)
+    }
     if (!acpEnv.DEEPSEEK_API_KEY && model?.credential_provider_name)
         throw new Error('model_config.credential_provider_name requires a resolved model credential')
 

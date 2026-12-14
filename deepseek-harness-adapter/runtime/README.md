@@ -98,6 +98,7 @@ The skill catalog includes Office skills. A successful Office skill load exposes
 `office_render`, `office_convert` and `office_recalculate` on the next model step.
 Rendering requires image input. Set `DSH_PRIMARY_RUNTIME` to a provisioned runtime
 directory for `load_workspace_dependencies`, or leave it empty to use local Python.
+Relative paths use the Adapter's startup directory, including paths set in `DSH_ACP_CHILD_ENV`.
 `present` records existing file paths. Hosts must handle client access separately.
 Managed Chat already supplies questions through the turn-control patch.
 

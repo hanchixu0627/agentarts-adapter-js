@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -72,12 +73,6 @@ describe('patch mount', () => {
         expect(readFileSync(LIVE_SCHEDULE_PATCH, 'utf8')).toContain('inject: [acpLiveSessionActivation]')
     })
 
-    it('forwards the primary runtime directory and preserves an explicit opt-out', () => {
-        for (const value of ['/opt/primary', '']) {
-            expect(loadConfig({ DSH_PRIMARY_RUNTIME: value }).acpEnv.DSH_PRIMARY_RUNTIME).toBe(value)
-        }
-    })
-
     it('does not inject patches into explicit DSH_ACP_ARGS', () => {
         const config = loadConfig({
             DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml',
@@ -148,6 +143,32 @@ describe('skills mount', () => {
 })
 
 describe('child environment', () => {
+    it('resolves relative primary runtime paths from the Adapter directory', () => {
+        const config = loadConfig({
+            DSH_PRIMARY_RUNTIME: './primary-runtime',
+            DSH_AGENT_CWD: resolve('workspace'),
+        })
+        expect(config.acpEnv.DSH_PRIMARY_RUNTIME).toBe(resolve('primary-runtime'))
+    })
+
+    it('preserves an absolute primary runtime path, an explicit opt-out and an unset value', () => {
+        const absolute = resolve('primary-runtime')
+        expect(loadConfig({ DSH_PRIMARY_RUNTIME: absolute }).acpEnv.DSH_PRIMARY_RUNTIME).toBe(absolute)
+        expect(loadConfig({ DSH_PRIMARY_RUNTIME: '' }).acpEnv.DSH_PRIMARY_RUNTIME).toBe('')
+        expect(loadConfig({}).acpEnv).not.toHaveProperty('DSH_PRIMARY_RUNTIME')
+    })
+
+    it.each([
+        ['./override', resolve('override')],
+        ['', ''],
+    ])('applies the child primary runtime override "%s" before resolving paths', (value, expected) => {
+        const config = loadConfig({
+            DSH_PRIMARY_RUNTIME: './primary-runtime',
+            DSH_ACP_CHILD_ENV: JSON.stringify({ DSH_PRIMARY_RUNTIME: value }),
+        })
+        expect(config.acpEnv.DSH_PRIMARY_RUNTIME).toBe(expected)
+    })
+
     it('forwards the mount directory the patches evaluate inside the child', () => {
         const config = loadConfig({
             AGENTRUN_DIR: '/mnt/data',
