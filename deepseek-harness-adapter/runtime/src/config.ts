@@ -15,6 +15,8 @@ export const PLUGIN_DIR = path.resolve(here, '../plugins')
 export const TOKEN_PATCH = path.join(PLUGIN_DIR, 'assistant-token-stream.patch.yml')
 export const SYSTEM_PROMPT_PATCH = path.join(PLUGIN_DIR, 'system-prompt.patch.yml')
 export const SKILLS_PATCH = path.join(PLUGIN_DIR, 'skills-dir.patch.yml')
+export const OFFICE_PATCH = path.join(PLUGIN_DIR, 'office.patch.yml')
+export const LIVE_SCHEDULE_PATCH = path.join(PLUGIN_DIR, 'live-schedule.patch.yml')
 export const SESSIONS_PATCH = path.join(PLUGIN_DIR, 'sessions-dir.patch.yml')
 export const MCP_STARTUP_PATCH = path.join(PLUGIN_DIR, 'mcp-startup.patch.yml')
 export const SSE_BRIDGE = path.join(PLUGIN_DIR, 'mcp-sse-bridge.mjs')
@@ -117,6 +119,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                   SYSTEM_PROMPT_PATCH,
                   '--patch',
                   SKILLS_PATCH,
+                  '--patch',
+                  OFFICE_PATCH,
+                  ...(bool(env.DSH_ACP_LIVE_SCHEDULE, false) ? ['--patch', LIVE_SCHEDULE_PATCH] : []),
                   ...(performance.includes('persistence') ? [] : ['--patch', SESSIONS_PATCH]),
                   '--patch',
                   MCP_STARTUP_PATCH,

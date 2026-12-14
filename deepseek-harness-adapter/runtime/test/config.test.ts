@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
     loadConfig,
+    LIVE_SCHEDULE_PATCH,
     MCP_STARTUP_PATCH,
+    OFFICE_PATCH,
     SESSIONS_PATCH,
     SKILLS_PATCH,
     SYSTEM_PROMPT_PATCH,
@@ -34,12 +36,13 @@ const SESSIONS_FILE = new URL('../plugins/sessions-dir.patch.yml', import.meta.u
 const SKILLS_FILE = new URL('../plugins/skills-dir.patch.yml', import.meta.url)
 
 describe('patch mount', () => {
-    it('mounts token, system-prompt, skills, sessions and MCP startup patches by default', () => {
+    it('mounts Office alongside the default ACP patches without activating schedules', () => {
         const config = loadConfig({ DSH_ACP_TOKEN_STREAM: '1' })
         expect(patchArgs(config.acpArgs)).toEqual([
             TOKEN_PATCH,
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
+            OFFICE_PATCH,
             SESSIONS_PATCH,
             MCP_STARTUP_PATCH,
         ])
@@ -50,13 +53,36 @@ describe('patch mount', () => {
         expect(patchArgs(config.acpArgs)).toEqual([
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
+            OFFICE_PATCH,
             SESSIONS_PATCH,
             MCP_STARTUP_PATCH,
         ])
     })
 
+    it('keeps transport and question handling in the existing ACP plugins', () => {
+        const office = readFileSync(OFFICE_PATCH, 'utf8')
+        expect(office).not.toContain('id: tool-ask-user')
+        expect(office).not.toContain('sdk-jsonrpc-server')
+    })
+
+    it('mounts live schedules only when requested and keeps the ACP transport', () => {
+        const config = loadConfig({ DSH_ACP_LIVE_SCHEDULE: '1' })
+        expect(config.acpArgs.slice(0, 2)).toEqual(['--profile', 'acp'])
+        expect(patchArgs(config.acpArgs)).toContain(LIVE_SCHEDULE_PATCH)
+        expect(readFileSync(LIVE_SCHEDULE_PATCH, 'utf8')).toContain('inject: [acpLiveSessionActivation]')
+    })
+
+    it('forwards the primary runtime directory and preserves an explicit opt-out', () => {
+        for (const value of ['/opt/primary', '']) {
+            expect(loadConfig({ DSH_PRIMARY_RUNTIME: value }).acpEnv.DSH_PRIMARY_RUNTIME).toBe(value)
+        }
+    })
+
     it('does not inject patches into explicit DSH_ACP_ARGS', () => {
-        const config = loadConfig({ DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml' })
+        const config = loadConfig({
+            DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml',
+            DSH_ACP_LIVE_SCHEDULE: '1',
+        })
         expect(config.acpArgs).toEqual(['--profile', 'custom', '--patch', '/tmp/custom.patch.yml'])
     })
 
