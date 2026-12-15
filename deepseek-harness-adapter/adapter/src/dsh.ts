@@ -1,10 +1,12 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import { AgentArtsRuntimeContext, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
-import { waitForCredentialSetup } from './credential.js'
+import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
+import { runPlaygroundTurn } from './playground.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -38,7 +40,8 @@ export class DshRunner implements HarnessRunner {
     private credentialSetup?: Promise<void>
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, ...config }: HostedDshConfig) {
+    constructor({ prepareCredentials, ...config }: HostedDshConfig,
+        private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
         this.runtime = new AcpRuntime(config, true)
     }
@@ -91,6 +94,12 @@ export class DshRunner implements HarnessRunner {
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills })
             .catch(error => { throw toRuntimeError(error) })
+    }
+
+    async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal) {
+        const execution = AbortSignal.any([signal, this.shutdown.signal])
+        await this.ensureCredentials(execution)
+        return runPlaygroundTurn(body, this.runtime.config, this.playgroundCredentials, requestId, execution)
     }
 
     private async ensureCredentials(signal?: AbortSignal): Promise<void> {

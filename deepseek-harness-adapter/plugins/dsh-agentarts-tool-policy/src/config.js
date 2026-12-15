@@ -47,6 +47,13 @@ const AGENTARTS_TO_DSH = {
   schedule_view: ['schedule_view'],
 }
 
+const PLAYGROUND_TO_DSH = {
+  ...AGENTARTS_TO_DSH,
+  skill: ['skill'],
+  browser: ['agentarts_browser'],
+  code_interpreter: ['agentarts_code_interpreter'],
+}
+
 /**
  * @param {unknown[]} [list]
  * @returns {string[]}
@@ -104,16 +111,27 @@ export function resolveAllowList(rawConfig) {
   const configAllow = Array.isArray(rawConfig?.allow) && rawConfig.allow.length > 0
     ? normalize(rawConfig.allow)
     : null
-  const configured = envNames !== null || configAllow !== null
-  if (!configured) return { specified: false, wildcard: false, tools: [], unknown: [] }
+  const deployment = translate(envNames ?? configAllow)
+  const rawPlayground = process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS
+  if (rawPlayground === undefined) return deployment
+  const playground = translate(normalize(JSON.parse(rawPlayground)), PLAYGROUND_TO_DSH)
+  if (playground.wildcard) return deployment
+  if (!deployment.specified || deployment.wildcard) return playground
+  return {
+    ...playground,
+    tools: playground.tools.filter(tool => deployment.tools.includes(tool)),
+    unknown: [...deployment.unknown, ...playground.unknown],
+  }
+}
 
-  const names = envNames ?? configAllow ?? []
+function translate(names, map = AGENTARTS_TO_DSH) {
+  if (names === null) return { specified: false, wildcard: false, tools: [], unknown: [] }
   if (names.includes(WILDCARD)) return { specified: true, wildcard: true, tools: [], unknown: [] }
 
   const tools = new Set()
   const unknown = []
   for (const name of names) {
-    const dsh = AGENTARTS_TO_DSH[name]
+    const dsh = Object.hasOwn(map, name) ? map[name] : undefined
     if (dsh === undefined) {
       unknown.push(name)
       continue
