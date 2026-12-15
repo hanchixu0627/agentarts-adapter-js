@@ -1,31 +1,38 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { AcpRuntime, RuntimeError, type RuntimeConfig, type TurnHandle } from '@agentarts/harness-dsh-runtime'
 import { AgentArtsRuntimeContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
-import { waitForCredentialSetup, type CredentialProvider } from './credential.js'
+import { DataToolsHttpClient } from '@huaweicloud/agentarts-sdk/sdk/service/tools-http'
+import { resolveRegion, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { modelProviderRows } from './patch.js'
-import type { ModelSettings } from './types.js'
+import { authorizePlaygroundResources, endpointUrl, modelEndpoint, toolEndpoint } from './playground-resources.js'
 
-function endpointUrl(value: string, field: string, allowHttp = false): URL {
-    let url: URL | undefined
-    try { url = new URL(value) } catch { /* Report the field without disclosing the URL. */ }
-    if (!url || (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) ||
-        url.username || url.password || url.hash) {
-        throw new RuntimeError(`Invalid Playground ${field} URL`, { statusCode: 400 })
-    }
-    return url
+interface InterpreterSession {
+    name: string
+    endpoint: string
+    key?: string
+    region: string
+    sessionFile: string
+    timeout: number
 }
 
-function modelSettings(input: NonNullable<ManagedAgentPlaygroundRequest['model_config']>): ModelSettings {
-    const url = endpointUrl(input.base_url, 'model', input.credential_provider_name === undefined)
-    const path = url.pathname.replace(/\/+$/, '')
-    if (input.use_model_proxy && (path === '' || path === '/inference')) url.pathname = '/inference/v1'
-    else if (!input.use_model_proxy && path === '') url.pathname = '/v1'
-    return { provider: 'agentarts-model', name: input.name, baseUrl: url.href.replace(/\/$/, ''),
-        protocol: 'openai-completions' }
+async function stopInterpreterSession(session: InterpreterSession): Promise<void> {
+    try {
+        const file = await lstat(session.sessionFile)
+        if (!file.isFile() || file.size > 256) throw new Error('Invalid code interpreter session record')
+        const id = await readFile(session.sessionFile, 'utf8')
+        if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id)) throw new Error('Invalid code interpreter session ID')
+        // Use the specific authorized endpoint even when the Adapter has an SDK-wide default.
+        const client = new DataToolsHttpClient(session.region, session.endpoint, session.key ? 'API_KEY' : 'IAM')
+        await waitForCredentialSetup(client.stopSession(session.name, id, session.key), AbortSignal.timeout(3000))
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            console.warn('Could not stop the Playground code interpreter session before its service timeout')
+        }
+    }
 }
 
 async function preparePlayground(
@@ -34,14 +41,10 @@ async function preparePlayground(
     directory: string,
     provider: CredentialProvider,
     signal: AbortSignal,
-): Promise<RuntimeConfig> {
-    const model = body.model_config && modelSettings(body.model_config)
+): Promise<{ config: RuntimeConfig; interpreterSession?: InterpreterSession }> {
     const mcps = body.tools?.mcp_config
     const browser = body.tools?.browser
     const interpreter = body.tools?.code_interpreter
-    for (const tool of [...(mcps ?? []), browser, interpreter]) {
-        if (tool) endpointUrl(tool.endpoint, 'tool')
-    }
     const names = new Set<string>()
     const ids = new Set<string>()
     for (const mcp of mcps ?? []) {
@@ -89,9 +92,7 @@ async function preparePlayground(
         resource.credential_provider_name ? credentials.get(resource.credential_provider_name) : undefined
     const acpEnv: Record<string, string> = { ...defaults.acpEnv, AGENTRUN_DIR: directory, DSH_ACP_CHILD_STDERR: 'capture' }
     const rows: Record<string, unknown>[] = []
-    if (body.allowed_tools !== undefined) {
-        acpEnv.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = JSON.stringify(body.allowed_tools)
-    }
+    acpEnv.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = JSON.stringify(body.allowed_tools ?? ['*'])
     if (body.skills !== undefined) {
         const skillRoot = join(directory, 'skills')
         if (body.skills.length) {
@@ -107,29 +108,44 @@ async function preparePlayground(
         rows.push({ id: 'dsh-agentarts-skill', disabled: true },
             { id: 'skill-filesystem', config: { includeDefaultRoots: true, customSkillDirs: [skillRoot], watch: false } })
     }
-    if (model && body.model_config) {
-        acpEnv.MODEL_API_KEY = keyFor(body.model_config) ?? 'no-api-key'
+    const modelConfig = body.model_config
+    const model = modelConfig && {
+        provider: 'agentarts-model', name: modelConfig.name, protocol: 'openai-completions',
+        baseUrl: modelEndpoint(modelConfig.base_url, modelConfig.use_model_proxy, modelConfig.credential_provider_name !== undefined),
+    } as const
+    if (model && modelConfig) {
+        delete acpEnv.DEEPSEEK_API_KEY
+        delete acpEnv.DEEPSEEK_BASE_URL
+        acpEnv.MODEL_API_KEY = keyFor(modelConfig) ?? 'no-api-key'
         rows.push(...modelProviderRows(model),
             { id: 'agent-default-model', config: { provider: model.provider, model: model.name } },
             { id: 'acp', config: { provider: model.provider, model: model.name } })
     }
     if (browser) {
+        const endpoint = toolEndpoint(browser.endpoint, 'browser')
         acpEnv.DSH_AGENTARTS_BROWSER_ENABLED = 'true'
         acpEnv.DSH_AGENTARTS_BROWSER_PLAYGROUND = 'true'
         acpEnv.DSH_AGENTARTS_BROWSER_NAME = browser.name
-        acpEnv.DSH_AGENTARTS_BROWSER_DATA_ENDPOINT = browser.endpoint
-        acpEnv.AGENTARTS_BROWSER_DATA_ENDPOINT = browser.endpoint
+        acpEnv.DSH_AGENTARTS_BROWSER_DATA_ENDPOINT = endpoint
+        acpEnv.AGENTARTS_BROWSER_DATA_ENDPOINT = endpoint
         const key = keyFor(browser)
         acpEnv.DSH_AGENTARTS_BROWSER_AUTH_TYPE = key ? 'API_KEY' : 'IAM'
         acpEnv.DSH_AGENTARTS_BROWSER_API_KEY = key ?? ''
     }
-    if (interpreter) {
-        acpEnv.AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT = interpreter.endpoint
-        acpEnv.AGENTARTS_PLAYGROUND_INTERPRETER = JSON.stringify({
-            name: interpreter.name, endpoint: interpreter.endpoint, key: keyFor(interpreter),
-        })
+    const interpreterSession = interpreter && {
+        name: interpreter.name, endpoint: toolEndpoint(interpreter.endpoint, 'code_interpreter'),
+        key: keyFor(interpreter), region: resolveRegion(), sessionFile: join(directory, 'interpreter-session'),
+        timeout: Math.min(86_400, Math.max(120, Math.ceil(defaults.promptTimeoutMs / 1000) + 300)),
+    }
+    if (interpreterSession) {
+        acpEnv.AGENTARTS_PLAYGROUND_INTERPRETER = JSON.stringify(interpreterSession)
         rows.push({ insert: [{ id: 'agentarts-code-interpreter',
             name: new URL('../../runtime/plugins/playground-code-interpreter.mjs', import.meta.url).href }] })
+    }
+    if (mcps !== undefined) {
+        for (const key of Object.keys(acpEnv)) {
+            if (/^(MCP_[A-Z0-9_]+_URL|AGENTRUN_DSH_MCP_[A-Z0-9_]+_HEADERS)$/i.test(key)) delete acpEnv[key]
+        }
     }
     const acpArgs = [...defaults.acpArgs]
     if (rows.length) {
@@ -137,37 +153,51 @@ async function preparePlayground(
         await writeFile(patch, stringify(rows), { mode: 0o600 })
         acpArgs.push('--patch', patch)
     }
-    return {
+    const config: RuntimeConfig = {
         ...defaults, acpArgs, acpEnv, childStderr: 'capture', verbose: false,
         ...(model ? { model: model.name, modelProvider: model.provider } : {}),
         ...(mcps === undefined ? {} : {
             gateway: { ...defaults.gateway, enabled: false },
             deployedMcpServers: mcps.map(mcp => {
                 const key = keyFor(mcp)
-                return { name: mcp.name, type: 'http', url: mcp.endpoint,
-                    headers: key ? [{ name: mcp.auth_param_name ?? 'Authorization', value: `Bearer ${key}` }] : [] }
+                return { name: mcp.name, type: 'http', url: endpointUrl(mcp.endpoint, 'mcp').href,
+                    headers: key ? [{ name: 'Authorization', value: `Bearer ${key}` }] : [] }
             }),
         }),
     }
+    return { config, interpreterSession }
+}
+
+interface PlaygroundTurnOptions {
+    defaults: () => Promise<RuntimeConfig>
+    resources?: ReadonlySet<string>
+    provider: CredentialProvider
+    requestId: string
+    signal: AbortSignal
 }
 
 /** A debug turn owns its child and files until it completes, including while it awaits an answer. */
 export async function runPlaygroundTurn(
     body: ManagedAgentPlaygroundRequest,
-    defaults: RuntimeConfig,
-    provider: CredentialProvider,
-    requestId: string,
-    signal: AbortSignal,
+    { defaults, resources, provider, requestId, signal }: PlaygroundTurnOptions,
 ): Promise<TurnHandle> {
+    signal.throwIfAborted()
+    authorizePlaygroundResources(body, resources)
+    const inherited = await defaults()
     signal.throwIfAborted()
     const directory = await mkdtemp(join(tmpdir(), 'agentarts-playground-'))
     let runtime: AcpRuntime | undefined
+    let interpreter: InterpreterSession | undefined
     const cleanup = async () => {
         try { await runtime?.dispose() }
-        finally { await rm(directory, { recursive: true, force: true, maxRetries: 3 }) }
+        finally {
+            if (interpreter) await stopInterpreterSession(interpreter)
+            await rm(directory, { recursive: true, force: true, maxRetries: 3 })
+        }
     }
     try {
-        const config = await preparePlayground(body, defaults, directory, provider, signal)
+        const { config, interpreterSession } = await preparePlayground(body, inherited, directory, provider, signal)
+        interpreter = interpreterSession
         signal.throwIfAborted()
         runtime = new AcpRuntime(config, true)
         const turn = await runtime.runTurn({

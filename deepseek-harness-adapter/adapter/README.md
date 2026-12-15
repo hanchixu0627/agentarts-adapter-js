@@ -61,7 +61,20 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 Adapter 使用 Managed Chat 协议包 `0.1.0` 注册 `POST /v1/chat/playground`。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
-请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 签名直链、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置使用部署默认值。当请求提供出站身份名称时，Adapter 使用该请求的 WAT 获取密钥。平台应按运行时的资源权限校验调试配置，并确保直连端点符合部署网络策略。显式提供工具白名单时，可用 `skill` 允许模型按需加载配置的技能。
+请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 签名直链、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
+
+平台或部署管理员通过 `AGENTARTS_PLAYGROUND_RESOURCES` 为每个部署配置可覆盖的模型和工具。值为 JSON 数组，每项填写 `type`、`name`、`endpoint`，MCP 项还需提供 `id`。`type` 可取 `model`、`mcp`、`browser` 或 `code_interpreter`。配置出站身份时填写 `credential_provider_name`，使用模型代理时填写 `use_model_proxy: true`。
+
+```json
+[
+  {"type":"model","name":"debug-model","endpoint":"https://model.example/v1","credential_provider_name":"debug-model-key"},
+  {"type":"code_interpreter","name":"debug-sandbox","endpoint":"https://sandbox.example"}
+]
+```
+
+Adapter 在使用 WAT 换取密钥前，校验请求资源与部署配置的类型、名称、端点和凭证提供商是否匹配。模型端点按最终模型路由比较，MCP 同时校验网关 ID。匹配失败返回 `403`。网关转发和直连使用同一校验流程。使用出站身份的资源通过该次请求的 WAT 获取密钥。
+
+Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。同一轮的代码解释器调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
 
 收到 `chat.ask_user_question` 后，使用同一会话头向 `POST /v1/chat/completions` 提交回答。取消、暂停和继续使用 `POST /v1/chat/interrupt`。
 

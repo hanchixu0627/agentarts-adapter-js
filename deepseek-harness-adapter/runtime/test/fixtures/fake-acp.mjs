@@ -145,6 +145,10 @@ lines.on('line', (line) => {
     }
     if (message.method === 'session/prompt') {
         sessionId = message.params.sessionId
+        if (process.env.FAKE_ACP_INTERPRETER_SESSION_ID) {
+            const { sessionFile } = JSON.parse(process.env.AGENTARTS_PLAYGROUND_INTERPRETER)
+            writeFileSync(sessionFile, process.env.FAKE_ACP_INTERPRETER_SESSION_ID)
+        }
         if (process.env.FAKE_ACP_PLAYGROUND_SNAPSHOT && message.params.prompt[0]?.text === 'check prompt') {
             const source = join(process.env.DSH_SYSTEM_PROMPT_DIR, `${sessionId}.json`)
             const { text } = JSON.parse(readFileSync(source, 'utf8'))

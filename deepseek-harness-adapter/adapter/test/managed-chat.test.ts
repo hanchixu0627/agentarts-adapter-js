@@ -144,6 +144,14 @@ it('runs the SDK Playground route and resumes approval through completions', asy
     expect(normal.find(frame => frame.event === 'chat.delta')?.data.content).toBe('Hello')
 })
 
+it('rejects resource overrides on direct Playground HTTP without a deployment binding', async () => {
+    const response = await request('playground', { body: {
+        query: 'hello', model_config: { name: 'unconfigured', base_url: 'https://model.example/v1', use_model_proxy: false },
+    } })
+    expect(response.status).toBe(403)
+    await response.text()
+})
+
 it('fills a gap in the committed stream from the final turn result', async () => {
     const turn = mockTurn()
     turn.events.push({ type: 'text_delta', channel: 'message', delta: 'First ', offset: 0, messageId: 'm1', token: false })

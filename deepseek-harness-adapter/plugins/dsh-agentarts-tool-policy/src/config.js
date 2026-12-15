@@ -49,7 +49,6 @@ const AGENTARTS_TO_DSH = {
 
 const PLAYGROUND_TO_DSH = {
   ...AGENTARTS_TO_DSH,
-  skill: ['skill'],
   browser: ['agentarts_browser'],
   code_interpreter: ['agentarts_code_interpreter'],
 }
@@ -111,9 +110,9 @@ export function resolveAllowList(rawConfig) {
   const configAllow = Array.isArray(rawConfig?.allow) && rawConfig.allow.length > 0
     ? normalize(rawConfig.allow)
     : null
-  const deployment = translate(envNames ?? configAllow)
   const rawPlayground = process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS
-  if (rawPlayground === undefined) return deployment
+  if (rawPlayground === undefined) return translate(envNames ?? configAllow)
+  const deployment = translate(envNames ?? configAllow, PLAYGROUND_TO_DSH)
   const playground = translate(normalize(JSON.parse(rawPlayground)), PLAYGROUND_TO_DSH)
   if (playground.wildcard) return deployment
   if (!deployment.specified || deployment.wildcard) return playground
